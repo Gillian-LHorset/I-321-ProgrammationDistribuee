@@ -3,6 +3,10 @@ package ch.backoffice.backoffice;
 import ch.backoffice.backoffice.config.Horaires;
 import ch.backoffice.backoffice.models.bpModel;
 import ch.backoffice.backoffice.mqtt.MqttService;
+
+import ch.backoffice.backoffice.coop.CoopService;
+
+import ch.backoffice.backoffice.security.PublicKeyLoader;
 import ch.backoffice.backoffice.serialisation.BpJsonDeserializer;
 import javafx.application.Application;
 import javafx.application.Platform;
@@ -22,10 +26,10 @@ public class OfficeApplication extends Application {
         FXMLLoader fxmlLoader = new FXMLLoader(OfficeApplication.class.getResource("office-view.fxml"));
 
         bpModel myOffice;
+        String jsonBrut;
         try {
-            myOffice = BpJsonDeserializer.deserialize(
-                    Files.readString(Path.of("C:/Users/pq60soi/Desktop/I-321-ProgrammationDistribuee/JSON/default.json"))
-            );
+            jsonBrut = Files.readString(Path.of("C:/Users/pq60soi/Desktop/I-321-ProgrammationDistribuee/JSON/default.json"));
+            myOffice = BpJsonDeserializer.deserialize(jsonBrut);
         } catch (IOException e) {
             throw new UncheckedIOException("Fichier JSON illisible", e);
         }
@@ -43,6 +47,9 @@ public class OfficeApplication extends Application {
         controller.setHoraires(horaires);
         MqttService.setTimeListener(ts ->
                 Platform.runLater(() -> controller.setTime(ts)));
+
+        CoopService.initialiser(jsonBrut, PublicKeyLoader.clePubliquePem());
+        CoopService.demarrer();
 
 
         stage.setTitle("Au MontSQL");

@@ -26,6 +26,9 @@ public class MqttService {
 
     private static Consumer<Integer> timeListener;
 
+    /** Handlers additionnels par topic (coop, time...). */
+    private static final java.util.Map<String, Consumer<String>> handlers = new java.util.concurrent.ConcurrentHashMap<>();
+
     /** Dernier instant (ms) où une enveloppe SERV-Time a été reçue. */
     private static volatile long lastServTimeAt = 0L;
 
@@ -34,6 +37,22 @@ public class MqttService {
 
     public static void setTimeListener(Consumer<Integer> listener) {
         timeListener = listener;
+    }
+
+    /** Abonne un topic ; si le client n'est pas encore connecte, l'abonnement est applique apres le connect(). */
+    public static void subscribe(String topic, Consumer<String> handler) {
+        handlers.put(topic, handler);
+        try {
+            if (client != null && client.isConnected()) {
+                client.subscribe(topic);
+            }
+        } catch (MqttException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    public static boolean isConnected() {
+        return client != null && client.isConnected();
     }
 
     public static void start() {
@@ -48,6 +67,11 @@ public class MqttService {
                 @Override
                 public void messageArrived(String topic, MqttMessage message) {
                     String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
+
+                    Consumer<String> handler = handlers.get(topic);
+                    if (handler != null) {
+                        handler.accept(payload);
+                    }
 
                     Integer timestamp = TimeJsonDeserializer.deserialize(payload);
                     if (timestamp == null) return;
@@ -80,6 +104,9 @@ public class MqttService {
             });
             client.connect(options);
             client.subscribe("umddcmid3b/timebackup");
+            for (String topic : handlers.keySet()) {
+                client.subscribe(topic);
+            }
         } catch (MqttException e) {
             throw new RuntimeException(e);
         }
