@@ -1,5 +1,6 @@
 package ch.backoffice.backoffice.mqtt;
 
+import ch.backoffice.backoffice.serialisation.EnvelopeValidator;
 import ch.backoffice.backoffice.serialisation.TimeJsonDeserializer;
 
 import org.eclipse.paho.client.mqttv3.*;
@@ -68,6 +69,11 @@ public class MqttService {
                 public void messageArrived(String topic, MqttMessage message) {
                     String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
 
+                    if (enveloppeNonValidee(payload)) {
+                        System.err.println("[" + topic + "] enveloppe recue sans signature valide, ignoree");
+                        return;
+                    }
+
                     Consumer<String> handler = handlers.get(topic);
                     if (handler != null) {
                         handler.accept(payload);
@@ -109,6 +115,21 @@ public class MqttService {
             }
         } catch (MqttException e) {
             throw new RuntimeException(e);
+        }
+    }
+
+    /**
+     * true si le message a la forme d'une enveloppe (v + type) mais n'a pas
+     * pu etre valide (structure, signature ou emetteur inconnu) : son contenu
+     * ne doit pas etre traite. Les messages hors enveloppe (ancien format plat
+     * de l'instance time legacy) ne sont pas concernes.
+     */
+    private static boolean enveloppeNonValidee(String payload) {
+        try {
+            com.google.gson.JsonObject o = com.google.gson.JsonParser.parseString(payload).getAsJsonObject();
+            return o.has("v") && o.has("type") && EnvelopeValidator.valider(payload) == null;
+        } catch (Exception e) {
+            return false;
         }
     }
 

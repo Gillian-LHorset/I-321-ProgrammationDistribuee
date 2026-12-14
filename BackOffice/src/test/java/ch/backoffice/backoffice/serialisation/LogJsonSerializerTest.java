@@ -7,14 +7,20 @@ import com.google.gson.JsonParser;
 import com.networknt.schema.JsonSchema;
 import com.networknt.schema.JsonSchemaFactory;
 import com.networknt.schema.SpecVersion.VersionFlag;
-import org.junit.jupiter.api.Test;
+import com.networknt.schema.ValidationMessage;
 
 import java.io.InputStream;
 import java.time.Instant;
+import java.util.Set;
 import java.util.UUID;
+
+import ch.backoffice.backoffice.security.TestKeys;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -22,12 +28,18 @@ class LogJsonSerializerTest {
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 
+    @BeforeAll
+    static void clesDeTest() {
+        TestKeys.configurer();
+    }
+
     @Test
     void enveloppeConformeAuContratSERV() throws Exception {
         String json = LogJsonSerializer.serialize("COM-1522", "info", "La bp Au MontSQL est ouvert");
         JsonObject env = JsonParser.parseString(json).getAsJsonObject();
 
-        assertEquals(1, env.get("v").getAsInt());
+        assertEquals(2, env.get("v").getAsInt());
+        assertTrue(env.has("sig"), "l'enveloppe v2 doit porter une signature");
         assertEquals("log", env.get("type").getAsString());
         assertEquals("COM-1522", env.get("from").getAsString());
         assertEquals("*", env.get("to").getAsString());
@@ -38,6 +50,12 @@ class LogJsonSerializerTest {
         JsonObject payload = env.getAsJsonObject("payload");
         assertEquals("info", payload.get("level").getAsString());
         assertEquals("La bp Au MontSQL est ouvert", payload.get("text").getAsString());
+
+        // l'enveloppe signee passe la validation de reception
+        assertTrue(SchemaValidator.estValide("envelope", json),
+                String.valueOf(SchemaValidator.erreurs("envelope", json)));
+        assertNotNull(EnvelopeValidator.valider(json),
+                "une enveloppe de log emise par la bp doit etre acceptee par EnvelopeValidator");
     }
 
     @Test

@@ -1,57 +1,72 @@
 package ch.backoffice.backoffice.coop;
 
-import ch.backoffice.backoffice.models.bpModel;
-import ch.backoffice.backoffice.models.produit;
+import ch.backoffice.backoffice.security.JsonCanonicalizer;
+import ch.backoffice.backoffice.security.TestKeys;
+import ch.backoffice.backoffice.serialisation.EnvelopeValidator;
+import ch.backoffice.backoffice.serialisation.SchemaValidator;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
+import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.io.TempDir;
 
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.time.Instant;
-import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicInteger;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Tests hors-ligne de CoopService : construction de la bp / des commandes
- * (validation contre les schemas UMDD) et filtrage des messages recus.
+ * Tests hors-ligne de CoopService : construction de la bp / des commandes v2
+ * signees (validation contre les schemas UMDD) et filtrage des messages recus.
+ * Les cles (privee de test + pubkeys) sont fournies par TestKeys.
  */
 class CoopServiceTest {
 
     private static final String LOGO = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
     private static final String PICTURE = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUg==";
-    private static final String PEM = "-----BEGIN PUBLIC KEY-----\n"
-            + "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA7Q==\n"
-            + "-----END PUBLIC KEY-----\n";
 
-    private static bpModel bp() {
-        return new bpModel("COM-1522", "Au MontSQL", null,
-                new produit("PROD-1522", "Macaron ON Cascade", null, 2550.0));
+    private static String defaultJson(Long price) {
+        JsonObject sp = new JsonObject();
+        sp.addProperty("Id", "PROD-1522");
+        sp.addProperty("Name", "Macaron ON Cascade");
+        sp.addProperty("Picture", PICTURE);
+        if (price != null) {
+            sp.addProperty("Price", price);
+        }
+        JsonObject root = new JsonObject();
+        root.addProperty("Id", "COM-1522");
+        root.addProperty("Name", "Au MontSQL");
+        root.addProperty("Logo", LOGO);
+        root.add("Special", sp);
+        return root.toString();
     }
 
-    private static void donnees() {
-        CoopService.definirDonnees(bp(), LOGO, PICTURE, PEM);
+    @BeforeAll
+    static void clesDeTest() {
+        TestKeys.configurer();
+    }
+
+    private static JsonObject donnees() {
+        CoopService.initialiser(defaultJson(2550L));
+        return CoopService.construireBp();
     }
 
     @Test
     void bpConstruiteValideLeSchemaBp() {
-        donnees();
-        JsonObject bpJson = CoopService.construireBp();
+        JsonObject bpJson = donnees();
 
         assertTrue(SchemaValidator.estValide("bp", bpJson),
                 "la bp doit valider bp.schema.json : " + SchemaValidator.erreurs("bp", bpJson));
         assertEquals("COM-1522", bpJson.get("Id").getAsString());
         assertEquals("Au MontSQL", bpJson.get("Name").getAsString());
         assertEquals(LOGO, bpJson.get("Logo").getAsString());
-        assertEquals(PEM, bpJson.get("PublicKey").getAsString());
+        // la cle publique ne fait plus partie de la fiche register
+        assertFalse(bpJson.has("PublicKey"), "bp.schema.json ne contient plus la cle publique");
 
         JsonObject special = bpJson.getAsJsonObject("Special");
         assertTrue(SchemaValidator.estValide("specialty", special));
@@ -65,14 +80,13 @@ class CoopServiceTest {
     }
 
     @Test
-    void prixNullEstOmis() {
-        CoopService.definirDonnees(
-                new bpModel("COM-1522", "Au MontSQL", null,
-                        new produit("PROD-1522", "Macaron ON Cascade", null, null)),
-                LOGO, PICTURE, PEM);
+    void specialtySansPrixEstRejeteeParLeContratUmdd() {
+        // le contrat UMDD (specialty.schema.json) exige Price : la fiche
+        // default.json doit donc toujours fournir un prix
+        CoopService.initialiser(defaultJson(null));
         JsonObject special = CoopService.construireBp().getAsJsonObject("Special");
         assertFalse(special.has("Price"));
-        assertTrue(SchemaValidator.estValide("specialty", special));
+        assertFalse(SchemaValidator.estValide("specialty", special));
     }
 
     @Test
@@ -85,7 +99,8 @@ class CoopServiceTest {
         assertTrue(SchemaValidator.estValide("envelope", json),
                 String.valueOf(SchemaValidator.erreurs("envelope", json)));
         JsonObject env = JsonParser.parseString(json).getAsJsonObject();
-        assertEquals(1, env.get("v").getAsInt());
+        assertEquals(2, env.get("v").getAsInt());
+        assertTrue(env.has("sig"), "l'enveloppe v2 doit porter une signature");
         assertDoesNotThrow(() -> UUID.fromString(env.get("id").getAsString()));
         assertEquals("COM-1522", env.get("from").getAsString());
         assertEquals("SERV-coop", env.get("to").getAsString());
@@ -100,100 +115,124 @@ class CoopServiceTest {
     }
 
     @Test
+    void enveloppeEnvoyeePasseLaValidationDeReception() {
+        donnees();
+        JsonObject args = new JsonObject();
+        args.addProperty("status", "open");
+        String json = CoopService.construireCommande("setStatus", args);
+        assertNotNull(EnvelopeValidator.valider(json),
+                "une enveloppe v2 emise par la bp doit etre acceptee par EnvelopeValidator");
+    }
+
+    @Test
+    void enveloppeModifieeEstRejetee() {
+        donnees();
+        JsonObject args = new JsonObject();
+        args.addProperty("status", "open");
+        String json = CoopService.construireCommande("setStatus", args);
+        // le contenu signe ne peut pas etre change sans casser la signature
+        String falsifie = json.replace("SERV-coop", "SERV-bank");
+        assertNull(EnvelopeValidator.valider(falsifie), "le destinataire ne doit pas pouvoir etre change");
+    }
+
+    @Test
     void base64NuEstReencodeEnDataUri() {
         assertEquals(LOGO, CoopService.enDataUri(LOGO));
         assertEquals(LOGO, CoopService.enDataUri("iVBORw0KGgoAAAANSUhEUg=="));
     }
 
+    private static String enveloppeTime(JsonObject payload) throws Exception {
+        JsonObject env = new JsonObject();
+        env.addProperty("v", 2);
+        env.addProperty("id", UUID.randomUUID().toString());
+        env.addProperty("from", "SERV-time");
+        env.addProperty("to", "*");
+        env.addProperty("ts", "2026-11-09T09:56:09Z");
+        env.addProperty("type", "time");
+        env.add("payload", payload);
+        env.addProperty("sig", TestKeys.signer(JsonCanonicalizer.canonicaliser(env)));
+        return env.toString();
+    }
+
     @Test
-    void messageTimeValideEstRemonteAuListener() {
+    void messageTimeValideEstRemonteAuListener() throws Exception {
         AtomicInteger recu = new AtomicInteger(-1);
         CoopService.setTimeListener(recu::set);
 
-        String json = "{ \"v\": 1, \"id\": \"3f6c2a9e-8b41-4d7a-9c5e-1a2b3c4d5e6f\","
-                + " \"from\": \"SERV-time\", \"to\": \"*\", \"ts\": \"2026-11-09T09:56:09Z\","
-                + " \"type\": \"time\", \"payload\": { \"timestamp\": 1794218169 } }";
-        CoopService.onMessageArrived("umddcmid3b/time", json);
+        JsonObject payload = new JsonObject();
+        payload.addProperty("timestamp", 1794218169);
+        CoopService.onMessageArrived("umddcmid3b/time", enveloppeTime(payload));
         assertEquals(1794218169, recu.get());
     }
 
     @Test
-    void messagesNonConformesSontIgnoresSilencieusement() {
+    void messagesNonConformesSontIgnoresSilencieusement() throws Exception {
         AtomicInteger recu = new AtomicInteger(-1);
         CoopService.setTimeListener(recu::set);
 
+        String id = "3f6c2a9e-8b41-4d7a-9c5e-1a2b3c4d5e6f";
         // JSON illisible
         CoopService.onMessageArrived("umddcmid3b/time", "pas du json");
         // enveloppe invalide (v manquant)
         CoopService.onMessageArrived("umddcmid3b/time",
-                "{ \"id\": \"3f6c2a9e-8b41-4d7a-9c5e-1a2b3c4d5e6f\", \"from\": \"SERV-time\", \"to\": \"*\","
+                "{ \"id\": \"" + id + "\", \"from\": \"SERV-time\", \"to\": \"*\","
                         + " \"ts\": \"2026-11-09T09:56:09Z\", \"type\": \"time\", \"payload\": { \"timestamp\": 1 } }");
         // payload time invalide (timestamp string)
+        CoopService.onMessageArrived("umddcmid3b/time", enveloppeTime(
+                gsonObjet("{ \"timestamp\": \"1\" }")));
+        // enveloppe v1 : jamais signee, refusee
         CoopService.onMessageArrived("umddcmid3b/time",
-                "{ \"v\": 1, \"id\": \"3f6c2a9e-8b41-4d7a-9c5e-1a2b3c4d5e6f\", \"from\": \"SERV-time\", \"to\": \"*\","
-                        + " \"ts\": \"2026-11-09T09:56:09Z\", \"type\": \"time\", \"payload\": { \"timestamp\": \"1\" } }");
+                "{ \"v\": 1, \"id\": \"" + id + "\", \"from\": \"SERV-time\", \"to\": \"*\","
+                        + " \"ts\": \"2026-11-09T09:56:09Z\", \"type\": \"time\", \"payload\": { \"timestamp\": 1 } }");
+        // signature absente sur une v2
+        CoopService.onMessageArrived("umddcmid3b/time",
+                "{ \"v\": 2, \"id\": \"" + id + "\", \"from\": \"SERV-time\", \"to\": \"*\","
+                        + " \"ts\": \"2026-11-09T09:56:09Z\", \"type\": \"time\", \"payload\": { \"timestamp\": 1 } }");
         // reponse coop sans ref connu
-        CoopService.onMessageArrived("umddcmid3b/coop",
-                "{ \"v\": 1, \"id\": \"3f6c2a9e-8b41-4d7a-9c5e-1a2b3c4d5e6f\", \"from\": \"SERV-coop\", \"to\": \"COM-1522\","
-                        + " \"ts\": \"2026-11-09T09:56:09Z\", \"type\": \"command\","
-                        + " \"payload\": { \"command\": \"registerReply\", \"status\": \"ok\","
-                        + " \"ref\": \"00000000-0000-4000-8000-000000000000\" } }");
+        CoopService.onMessageArrived("umddcmid3b/coop", enveloppeCommande("SERV-coop", "COM-1522",
+                "{ \"command\": \"registerReply\", \"status\": \"ok\","
+                        + " \"ref\": \"00000000-0000-4000-8000-000000000000\" }"));
 
         assertEquals(-1, recu.get(), "aucun message non conforme ne doit etre traite");
     }
 
     @Test
-    void reponseCoopValideAvecRefConnuEstTraitee(@TempDir Path temp) {
+    void reponseCoopValideAvecRefConnuEstTraitee() throws Exception {
         donnees();
+        AtomicInteger recu = new AtomicInteger(-1);
+        CoopService.setTimeListener(recu::set);
+
         JsonObject args = new JsonObject();
         args.addProperty("status", "open");
         String requete = CoopService.construireCommande("setStatus", args);
         String ref = JsonParser.parseString(requete).getAsJsonObject().get("id").getAsString();
 
-        String reponse = "{ \"v\": 1, \"id\": \"" + UUID.randomUUID() + "\", \"from\": \"SERV-coop\","
-                + " \"to\": \"COM-1522\", \"ts\": \"2026-12-01T10:00:00Z\", \"type\": \"command\","
-                + " \"payload\": { \"command\": \"setStatusReply\", \"status\": \"ok\", \"ref\": \"" + ref + "\","
-                + " \"args\": { \"id\": \"COM-1522\", \"status\": \"open\" } } }";
+        String reponse = enveloppeCommande("SERV-coop", "COM-1522",
+                "{ \"command\": \"setStatusReply\", \"status\": \"ok\", \"ref\": \"" + ref + "\","
+                        + " \"args\": { \"id\": \"COM-1522\", \"status\": \"open\" } }");
         // ne doit rien lancer (client null) ni planter
         CoopService.onMessageArrived("umddcmid3b/coop", reponse);
 
-        // une reponse adresee a une autre BP est ignoree meme avec un ref connu
-        String autre = reponse.replace("\"to\": \"COM-1522\"", "\"to\": \"COM-0001\"");
+        // une reponse adressee a une autre BP est ignoree meme avec un ref connu
+        String autre = enveloppeCommande("SERV-coop", "COM-0001",
+                "{ \"command\": \"setStatusReply\", \"status\": \"ok\", \"ref\": \"" + ref + "\" }");
         CoopService.onMessageArrived("umddcmid3b/coop", autre);
     }
 
-    @Test
-    void rsaKeyStoreGenereEtReutiliseUnePaire(@TempDir Path temp) throws Exception {
-        String pem1 = RsaKeyStore.clePubliquePem(temp);
-        assertTrue(pem1.startsWith("-----BEGIN PUBLIC KEY-----\n"));
-        assertTrue(pem1.endsWith("-----END PUBLIC KEY-----\n"));
-        assertTrue(Files.exists(temp.resolve("private-key.pem")));
-
-        // la paire est stable : deux appels returned la meme cle publique
-        String pem2 = RsaKeyStore.clePubliquePem(temp);
-        assertEquals(pem1, pem2);
-
-        // la cle publique valide le champ PublicKey du schema bp
-        donnees();
-        CoopService.definirDonnees(bp(), LOGO, PICTURE, pem1);
-        assertTrue(SchemaValidator.estValide("bp", CoopService.construireBp()));
+    private static String enveloppeCommande(String from, String to, String payloadJson) throws Exception {
+        JsonObject env = new JsonObject();
+        env.addProperty("v", 2);
+        env.addProperty("id", UUID.randomUUID().toString());
+        env.addProperty("from", from);
+        env.addProperty("to", to);
+        env.addProperty("ts", "2026-12-01T10:00:00Z");
+        env.addProperty("type", "command");
+        env.add("payload", gsonObjet(payloadJson));
+        env.addProperty("sig", TestKeys.signer(JsonCanonicalizer.canonicaliser(env)));
+        return env.toString();
     }
 
-    @Test
-    void rsaKeyStoreCleDifferenteSiDossierDifferent(@TempDir Path temp) throws Exception {
-        String pem1 = RsaKeyStore.clePubliquePem(temp.resolve("a"));
-        String pem2 = RsaKeyStore.clePubliquePem(temp.resolve("b"));
-        assertNotEquals(pem1, pem2);
-    }
-
-    @Test
-    void envSeParseCorrectement(@TempDir Path temp) throws Exception {
-        Path f = temp.resolve(".env");
-        Files.writeString(f, "# commentaire\nMQTT_USER=ict\nMQTT_PASSWORD=\"321\"\nLIGNE_SANS_EGAL\n\nMQTT_HOST=exemple\n");
-        Map<String, String> vars = Env.charger(f);
-        assertEquals("ict", vars.get("MQTT_USER"));
-        assertEquals("321", vars.get("MQTT_PASSWORD"));
-        assertEquals("exemple", vars.get("MQTT_HOST"));
-        assertTrue(Env.charger(temp.resolve("inexistant.env")).isEmpty());
+    private static JsonObject gsonObjet(String json) {
+        return JsonParser.parseString(json).getAsJsonObject();
     }
 }

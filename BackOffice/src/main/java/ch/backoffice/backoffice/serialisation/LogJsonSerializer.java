@@ -1,5 +1,7 @@
 package ch.backoffice.backoffice.serialisation;
 
+import ch.backoffice.backoffice.security.JsonCanonicalizer;
+import ch.backoffice.backoffice.security.MessageSigner;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.gson.JsonObject;
@@ -17,8 +19,8 @@ import java.util.UUID;
 /**
  * Construit les messages de log publies sur MQTT.
  *
- * L'enveloppe suit le meme contrat que SERV-Time (voir JSON/time.json) :
- * { v, id, from, to, ts, type:"log", payload:{...} }
+ * L'enveloppe suit le contrat v2 signee (voir envelope.schema.json du depot
+ * UMDD) : { v:2, id, from, to, ts, type:"log", payload:{...}, sig }
  * Le payload { level, text } est valide contre schemas/log.schema.json.
  */
 public final class LogJsonSerializer {
@@ -42,13 +44,15 @@ public final class LogJsonSerializer {
         validerPayload(payload);
 
         JsonObject enveloppe = new JsonObject();
-        enveloppe.addProperty("v", 1);
+        enveloppe.addProperty("v", 2);
         enveloppe.addProperty("id", UUID.randomUUID().toString());
         enveloppe.addProperty("from", from);
         enveloppe.addProperty("to", "*");
         enveloppe.addProperty("ts", Instant.now().toString());
         enveloppe.addProperty("type", "log");
         enveloppe.add("payload", payload);
+        enveloppe.addProperty("sig",
+                MessageSigner.signer(JsonCanonicalizer.canonicaliser(enveloppe)));
         return enveloppe.toString();
     }
 

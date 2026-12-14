@@ -71,3 +71,8 @@ build/
 
 ### Mac OS ###
 .DS_Store
+# Cles privees : jamais dans le repo
+keys/
+*.pem
+!BackOffice/pubkeys/*
+!BackOffice/src/test/resources/samples/*

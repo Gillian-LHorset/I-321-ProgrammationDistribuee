@@ -2,6 +2,8 @@ package ch.backoffice.backoffice.coop;
 
 import ch.backoffice.backoffice.log.LogService;
 import ch.backoffice.backoffice.mqtt.MqttService;
+import ch.backoffice.backoffice.security.JsonCanonicalizer;
+import ch.backoffice.backoffice.security.MessageSigner;
 import ch.backoffice.backoffice.serialisation.EnvelopeValidator;
 import com.google.gson.JsonObject;
 import com.google.gson.JsonParser;
@@ -16,9 +18,10 @@ import java.util.function.Consumer;
  * Echange avec SERV-coop sur umddcmid3b/coop et abonnement a l'heure
  * officielle sur umddcmid3b/time, via le client MQTT existant (MqttService).
  *
- * Envelope : { v:1, id: UUID v4, from: "COM-1522", to, ts: UTC ISO 8601,
- *               type, payload }. Seuls les messages recus dont to == "COM-1522"
- *               et payload.ref == id d'une requete envoyee sont traites.
+ * Envelope : { v:2, id: UUID v4, from: "COM-1522", to, ts: UTC ISO 8601,
+ *               type, payload, sig }. Seuls les messages recus dont
+ *               to == "COM-1522", avec une signature validee et
+ *               payload.ref == id d'une requete envoyee sont traites.
  */
 public class CoopService {
 
@@ -33,7 +36,6 @@ public class CoopService {
     private static String specialName;
     private static String specialPicture;
     private static Long priceCentimes;
-    private static String publicKey;
 
     /** Ids des requetes envoyees, en attente de reponse (payload.ref). */
     private static final Set<String> refsEnAttente = ConcurrentHashMap.newKeySet();
@@ -44,10 +46,10 @@ public class CoopService {
     }
 
     /**
-     * Renseigne les donnees de la bp a partir du JSON existant (default.json)
-     * et du contenu PEM de la cle publique.
+     * Renseigne les donnees de la bp a partir du JSON existant (default.json).
+     * La cle publique n'y figure plus : elle vit dans pubkeys/ du depot UMDD.
      */
-    public static void initialiser(String jsonBrut, String pem) {
+    public static void initialiser(String jsonBrut) {
         JsonObject root = JsonParser.parseString(jsonBrut).getAsJsonObject();
         JsonObject sp = root.getAsJsonObject("Special");
         name = root.get("Name").getAsString();
@@ -57,7 +59,6 @@ public class CoopService {
         specialPicture = sp.get("Picture").getAsString();
         priceCentimes = (sp.has("Price") && !sp.get("Price").isJsonNull())
                 ? Math.round(sp.get("Price").getAsDouble()) : null;
-        publicKey = pem;
         LogService.definirEmetteur(BP_ID);
     }
 
@@ -121,7 +122,6 @@ public class CoopService {
         bp.addProperty("Id", BP_ID);
         bp.addProperty("Name", name);
         bp.addProperty("Logo", enDataUri(logo));
-        bp.addProperty("PublicKey", publicKey);
         JsonObject sp = new JsonObject();
         sp.addProperty("Id", specialId);
         sp.addProperty("Name", specialName);
@@ -134,8 +134,8 @@ public class CoopService {
     }
 
     /**
-     * Construit l'enveloppe de commande (v:1, id UUID v4, from COM-1522,
-     * to SERV-coop, ts UTC ISO 8601, type "command", status "pending")
+     * Construit l'enveloppe de commande v2 signee (id UUID v4, from COM-1522,
+     * to SERV-coop, ts UTC ISO 8601, type "command", status "pending", sig)
      * et memorise l'id de la requete pour filtrer les reponses.
      */
     public static String construireCommande(String commande, JsonObject args) {
@@ -145,13 +145,15 @@ public class CoopService {
         payload.add("args", args);
 
         JsonObject env = new JsonObject();
-        env.addProperty("v", 1);
+        env.addProperty("v", 2);
         env.addProperty("id", UUID.randomUUID().toString());
         env.addProperty("from", BP_ID);
         env.addProperty("to", TO_SERVEUR);
         env.addProperty("ts", Instant.now().toString());
         env.addProperty("type", "command");
         env.add("payload", payload);
+        env.addProperty("sig",
+                MessageSigner.signer(JsonCanonicalizer.canonicaliser(env)));
 
         String json = env.toString();
         refsEnAttente.add(env.get("id").getAsString());
