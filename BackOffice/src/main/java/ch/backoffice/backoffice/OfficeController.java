@@ -9,6 +9,7 @@ import javafx.event.ActionEvent;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
 import javafx.scene.image.ImageView;
 
 import java.io.IOException;
@@ -30,6 +31,13 @@ public class OfficeController {
     public Label Time;
     public Label Status;
     public Label Solde;
+
+    /** Panneau livraison (colonne droite). */
+    public Label DeliveryProduit;
+    public Label DeliveryPrixActuel;
+    public TextField PrixField;
+    public TextField QuantiteField;
+    public Label DeliveryFeedback;
 
     private Horaires horaires;
 
@@ -55,10 +63,57 @@ public class OfficeController {
         ProductId.setText(bp.Special.ID);
         ProductName.setText(bp.Special.Name);
         ProductImage.setImage(bp.Special.Picture);
+
+        // panneau livraison : specialite livree + prix pre-rempli (centimes -> CHF)
+        DeliveryProduit.setText(bp.Special.Name);
+        if (bp.Special.Price != null) {
+            PrixField.setText(String.format("%.2f", bp.Special.Price / 100.0));
+            majPrixActuel(bp.Special.Price);
+        }
     }
 
+    @FXML
+    public void initialize() {
+        QuantiteField.setText(String.valueOf(QUANTITE_LIVRAISON));
+    }
+
+    /** Rafraichit l'affichage du prix courant de la specialite. */
+    private void majPrixActuel(double centimes) {
+        DeliveryPrixActuel.setText(String.format("Prix actuel : %.2f CHF", centimes / 100.0));
+    }
+
+    /**
+     * Livraison : applique le prix saisi (CHF -> centimes), valide la quantite
+     * puis envoie la commande delivery a la cooperative.
+     */
     public void onDeliveryButtonClick(ActionEvent event) throws IOException {
-        CoopService.envoyerDelivery(QUANTITE_LIVRAISON);
+        double prix;
+        int quantite;
+        try {
+            prix = Double.parseDouble(PrixField.getText().trim().replace(',', '.'));
+        } catch (NumberFormatException e) {
+            DeliveryFeedback.setText("Prix invalide");
+            return;
+        }
+        try {
+            quantite = Integer.parseInt(QuantiteField.getText().trim());
+        } catch (NumberFormatException e) {
+            DeliveryFeedback.setText("Quantité invalide");
+            return;
+        }
+        if (prix < 0) {
+            DeliveryFeedback.setText("Le prix doit être positif");
+            return;
+        }
+        if (quantite <= 0) {
+            DeliveryFeedback.setText("La quantité doit être supérieure à 0");
+            return;
+        }
+        long centimes = Math.round(prix * 100);
+        CoopService.definirPrix(centimes);
+        majPrixActuel(centimes);
+        DeliveryFeedback.setText("Livraison en cours (" + quantite + " × " + ProductName.getText() + ")…");
+        CoopService.envoyerDelivery(quantite);
     }
 
     /** Quantite de specialites fabriquees et livrees par clic. */
@@ -67,6 +122,11 @@ public class OfficeController {
     /** Affiche le solde recupere via getBalance (centimes -> CHF). */
     public void setSolde(int centimes) {
         Solde.setText(String.format("Solde : %.2f CHF", centimes / 100.0));
+    }
+
+    /** Affiche le retour de la cooperative sur la livraison (confirmation/refus). */
+    public void setDeliveryFeedback(String message) {
+        DeliveryFeedback.setText(message);
     }
 
     public void setTime(Integer ts) {

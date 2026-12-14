@@ -37,8 +37,8 @@ public final class PublicKeyStore {
     }
 
     private static PublicKey charger(String acteur) {
-        Path fichier = DOSSIER.resolve(acteur + ".pub.pem");
-        if (!Files.exists(fichier)) {
+        Path fichier = trouverFichier(acteur);
+        if (fichier == null) {
             return null;
         }
         try {
@@ -50,6 +50,28 @@ public final class PublicKeyStore {
             return KeyFactory.getInstance("RSA").generatePublic(new X509EncodedKeySpec(der));
         } catch (Exception e) {
             System.err.println("Cle publique illisible pour " + acteur + " : " + e.getMessage());
+            return null;
+        }
+    }
+
+    /**
+     * Cherche &lt;acteur&gt;.pub.pem dans pubkeys/, sans tenir compte de la casse
+     * (le depot contient p.ex. SERV-Time.pub.pem pour l'emetteur "SERV-time").
+     */
+    private static Path trouverFichier(String acteur) {
+        Path exact = DOSSIER.resolve(acteur + ".pub.pem");
+        if (Files.exists(exact)) {
+            return exact;
+        }
+        if (!Files.isDirectory(DOSSIER)) {
+            return null;
+        }
+        try (var fichiers = Files.list(DOSSIER)) {
+            return fichiers
+                    .filter(f -> f.getFileName().toString()
+                            .equalsIgnoreCase(acteur + ".pub.pem"))
+                    .findFirst().orElse(null);
+        } catch (Exception e) {
             return null;
         }
     }

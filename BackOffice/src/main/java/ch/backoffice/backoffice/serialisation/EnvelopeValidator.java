@@ -23,6 +23,12 @@ import java.util.Base64;
  */
 public final class EnvelopeValidator {
 
+    /** Dernier avertissement emis par cle (throttle 60 s : le topic time
+     *  transporte des enveloppes v1 a chaque seconde pendant la transition). */
+    private static final java.util.concurrent.ConcurrentHashMap<String, Long> DERNIERS_WARNS =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long THROTTLE_MS = 60000;
+
     private EnvelopeValidator() {
     }
 
@@ -64,17 +70,23 @@ public final class EnvelopeValidator {
     private static boolean signatureValide(JsonObject env) {
         int v = env.get("v").getAsInt();
         if (v != 2) {
-            LogService.warn("enveloppe v" + v + " recue (non signee), ignoree");
+            // v1 n'est jamais signee : contenu non traite, conforme au protocole
+            // de transition ; on evite de loguer une ligne par seconde
+            avertirThrottle("v1:" + env.get("from").getAsString(),
+                    "enveloppe v1 (non signee) recue de " + env.get("from").getAsString()
+                            + " : contenu non traite");
             return false;
         }
         if (!estChaineNonVide(env, "sig")) {
-            LogService.warn("enveloppe v2 sans signature, ignoree");
+            avertirThrottle("nosig:" + env.get("from").getAsString(),
+                    "enveloppe v2 sans signature, ignoree (from=" + env.get("from").getAsString() + ")");
             return false;
         }
         String from = env.get("from").getAsString();
         PublicKey cle = PublicKeyStore.cleDe(from);
         if (cle == null) {
-            LogService.warn("emetteur sans cle dans pubkeys : " + from);
+            avertirThrottle("nocle:" + from,
+                    "emetteur sans cle dans pubkeys : " + from);
             return false;
         }
         try {
@@ -86,13 +98,25 @@ public final class EnvelopeValidator {
             verif.initVerify(cle);
             verif.update(donnees);
             if (!verif.verify(sig)) {
-                LogService.warn("signature invalide pour un message de " + from);
+                avertirThrottle("fausse:" + from, "signature invalide pour un message de " + from);
                 return false;
             }
             return true;
         } catch (Exception e) {
-            LogService.warn("verification de signature impossible (" + from + ") : " + e.getMessage());
+            avertirThrottle("erreur:" + from,
+                    "verification de signature impossible (" + from + ") : " + e.getMessage());
             return false;
+        }
+    }
+
+    /** Logue au plus une fois par minute par cle (sinon spam sur topic time). */
+    private static void avertirThrottle(String cle, String message) {
+        long maintenant = System.currentTimeMillis();
+        Long precedent = DERNIERS_WARNS.get(cle);
+        if (precedent == null || maintenant - precedent >= THROTTLE_MS) {
+            DERNIERS_WARNS.put(cle, maintenant);
+            LogService.warn(message);
+            System.err.println("[securite] " + message);
         }
     }
 

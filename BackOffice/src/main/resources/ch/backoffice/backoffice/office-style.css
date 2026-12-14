@@ -80,3 +80,45 @@
     -fx-text-fill: #E17DD2;
     -fx-background-color: #FFF5BC;
 }
+/* Panneau livraison (colonne droite) */
+
+.field-label {
+    -fx-text-fill: #9a9aa5;
+    -fx-font-size: 12px;
+}
+
+.field {
+    -fx-background-color: #1a1a1e;
+    -fx-text-fill: #F5F5F5;
+    -fx-border-color: #3a3a40;
+    -fx-border-radius: 8;
+    -fx-background-radius: 8;
+    -fx-padding: 6 10 6 10;
+}
+
+.field:focused {
+    -fx-border-color: #FF8205;
+}
+
+.button-livrer {
+    -fx-background-color: #FA500F;
+    -fx-text-fill: #FFF5BC;
+    -fx-font-weight: bold;
+    -fx-font-size: 14px;
+    -fx-background-radius: 12;
+    -fx-padding: 10 16 10 16;
+    -fx-cursor: hand;
+}
+
+.button-livrer:hover {
+    -fx-background-color: #FF8205;
+}
+
+.button-livrer:pressed {
+    -fx-background-color: #FFB205;
+}
+
+.feedback {
+    -fx-text-fill: #E17DD2;
+    -fx-font-size: 12px;
+}

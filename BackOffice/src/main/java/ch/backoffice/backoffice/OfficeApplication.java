@@ -44,12 +44,17 @@ public class OfficeApplication extends Application {
         OfficeController controller = fxmlLoader.getController();
         controller.setBackOfficeData(myOffice);
         controller.setHoraires(horaires);
+        // MQTT doit tourner avant les services (Launcher le fait deja :
+        // start() est idempotent, un second appel est sans effet)
+        MqttService.start();
         MqttService.setTimeListener(ts ->
                 Platform.runLater(() -> controller.setTime(ts)));
 
         CoopService.initialiser(jsonBrut);
         BankService.setBalanceListener(centimes ->
                 Platform.runLater(() -> controller.setSolde(centimes)));
+        CoopService.setDeliveryListener(retour ->
+                Platform.runLater(() -> controller.setDeliveryFeedback(retour)));
         BankService.demarrer();
         CoopService.demarrer();
 

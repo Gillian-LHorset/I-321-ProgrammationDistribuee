@@ -42,6 +42,9 @@ public class CoopService {
 
     private static Consumer<Integer> timeListener;
 
+    /** Recoit le statut de chaque reponse a une livraison (interface). */
+    private static Consumer<String> deliveryListener;
+
     private CoopService() {
     }
 
@@ -64,6 +67,10 @@ public class CoopService {
 
     public static void setTimeListener(Consumer<Integer> listener) {
         timeListener = listener;
+    }
+
+    public static void setDeliveryListener(Consumer<String> listener) {
+        deliveryListener = listener;
     }
 
     /**
@@ -170,6 +177,12 @@ public class CoopService {
         return construireCommande("delivery", args);
     }
 
+    /** Definit le prix de la specialite en centimes (gestion depuis l'interface). */
+    public static void definirPrix(long centimes) {
+        priceCentimes = centimes;
+        LogService.info("prix de la specialite mis a jour : " + centimes + " centimes");
+    }
+
     /** Construit la fiche bp (champs metier en PascalCase, prix en centimes). */
     public static JsonObject construireBp() {
         JsonObject bp = new JsonObject();
@@ -270,11 +283,14 @@ public class CoopService {
                     + (message.isEmpty() ? "" : ", message=" + message));
             // le ref est consomme : une reponse rejouee ne sera plus traitee
             refsEnAttente.remove(payload.get("ref").getAsString());
-            if ("deliveryReply".equals(commande) && "ok".equals(status)) {
-                // livraison confirmee : verification du paiement aupres de la banque
-                Thread t = new Thread(BankService::envoyerGetBalance);
-                t.setDaemon(true);
-                t.start();
+            if ("deliveryReply".equals(commande)) {
+                informerDelivery(payload, status, message);
+                if ("ok".equals(status)) {
+                    // livraison confirmee : verification du paiement aupres de la banque
+                    Thread t = new Thread(BankService::envoyerGetBalance);
+                    t.setDaemon(true);
+                    t.start();
+                }
             }
         } else if (TOPIC_TIME.equals(topic)) {
             JsonObject payload = env.getAsJsonObject("payload");
@@ -285,6 +301,26 @@ public class CoopService {
                     timeListener.accept(ts);
                 }
             }
+        }
+    }
+
+    /** Construit le retour de livraison (interface) puis notifie le listener. */
+    private static void informerDelivery(JsonObject payload, String status, String message) {
+        String retour;
+        if ("ok".equals(status) && payload.has("args") && payload.get("args").isJsonObject()) {
+            JsonObject args = payload.getAsJsonObject("args");
+            Integer stock = args.has("stock") && args.get("stock").isJsonPrimitive()
+                    ? args.get("stock").getAsInt() : null;
+            Integer amount = args.has("amount") && args.get("amount").isJsonPrimitive()
+                    ? args.get("amount").getAsInt() : null;
+            retour = "Livraison confirmée"
+                    + (amount != null ? " : paiement de " + String.format("%.2f", amount / 100.0) + " CHF" : "")
+                    + (stock != null ? " (stock coopérative : " + stock + ")" : "");
+        } else {
+            retour = "Livraison refusée" + (message.isEmpty() ? "" : " : " + message);
+        }
+        if (deliveryListener != null) {
+            deliveryListener.accept(retour);
         }
     }
 

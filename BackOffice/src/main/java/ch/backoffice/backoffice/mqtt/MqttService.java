@@ -56,7 +56,11 @@ public class MqttService {
         return client != null && client.isConnected();
     }
 
-    public static void start() {
+    /** Demarre le client MQTT (idempotent : un seul client, meme si appele deux fois). */
+    public static synchronized void start() {
+        if (client != null) {
+            return;
+        }
         try {
             client = new MqttClient("tcp://mqtt.blue.section-inf.ch:1883",
                     MqttClient.generateClientId(),
@@ -70,7 +74,8 @@ public class MqttService {
                     String payload = new String(message.getPayload(), StandardCharsets.UTF_8);
 
                     if (enveloppeNonValidee(payload)) {
-                        System.err.println("[" + topic + "] enveloppe recue sans signature valide, ignoree");
+                        // raison detaillee (v1, signature, emetteur inconnu) loguee
+                        // par EnvelopeValidator ; contenu non traite
                         return;
                     }
 
