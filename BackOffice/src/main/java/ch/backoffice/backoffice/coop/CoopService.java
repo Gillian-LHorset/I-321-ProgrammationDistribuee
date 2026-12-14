@@ -67,26 +67,19 @@ public class CoopService {
     }
 
     /**
-     * Abonne les topics coop/time puis, des que MQTT est connecte, envoie
-     * register puis setStatus "open" sur umddcmid3b/coop.
+     * Abonne les topics coop/time puis, des que MQTT est connecte (attente en
+     * exponential backoff), envoie register, setStatus "open" puis getBalance.
      */
     public static void demarrer() {
         MqttService.subscribe(TOPIC_COOP, msg -> onMessageArrived(TOPIC_COOP, msg));
         MqttService.subscribe(TOPIC_TIME, msg -> onMessageArrived(TOPIC_TIME, msg));
         Thread t = new Thread(() -> {
             try {
-                long echeance = System.currentTimeMillis() + 30000;
-                while (!MqttService.isConnected() && System.currentTimeMillis() < echeance) {
-                    Thread.sleep(200);
-                }
-                if (!MqttService.isConnected()) {
-                    LogService.error("MQTT non connecte : register/setStatus non envoyes");
-                    System.err.println("MQTT non connecte : register/setStatus non envoyes");
-                    return;
-                }
+                attendreConnexion();
                 LogService.info("demarrage du back-office " + BP_ID);
                 envoyerRegister();
                 envoyerSetStatus("open");
+                BankService.envoyerGetBalance();
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
             } catch (RuntimeException e) {
@@ -98,13 +91,56 @@ public class CoopService {
         t.start();
     }
 
+    /**
+     * Design for failure : au lieu d'un timeout fixe de 30 s, attente en
+     * exponential backoff (500 ms, doublement jusqu'a 30 s) de la connexion
+     * MQTT. Ne renonce jamais : les envois partiront des que possible.
+     */
+    private static void attendreConnexion() throws InterruptedException {
+        long delai = 500;
+        int tentative = 1;
+        while (!MqttService.isConnected()) {
+            LogService.warn("MQTT non connecte (attente " + tentative + ") ; nouvelle tentative dans " + delai + " ms");
+            Thread.sleep(delai);
+            delai = Math.min(delai * 2, 30000);
+            tentative++;
+        }
+    }
+
+    /**
+     * Publie avec retries en exponential backoff (500 ms double jusqu'a 30 s,
+     * sans limite) : si le broker ou la connexion est momentanement indisponible,
+     * l'envoi finit par partir plutot que d'etre abandonne apres un timeout fixe.
+     */
+    public static void envoyerAvecRetry(String topic, String json, String nom) {
+        long delai = 500;
+        int tentative = 1;
+        while (true) {
+            try {
+                MqttService.publish(topic, json);
+                LogService.info(nom + " envoye (tentative " + tentative + ", id=" + idEnvoye(json) + ")");
+                return;
+            } catch (RuntimeException e) {
+                LogService.warn(nom + " non envoye (tentative " + tentative + ") : " + e.getMessage()
+                        + " ; nouvelle tentative dans " + delai + " ms");
+                try {
+                    Thread.sleep(delai);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                delai = Math.min(delai * 2, 30000);
+                tentative++;
+            }
+        }
+    }
+
     /** Envoie la commande register avec la fiche bp complete. */
     public static void envoyerRegister() {
         JsonObject args = new JsonObject();
         args.add("bp", construireBp());
         String json = construireCommande("register", args);
-        MqttService.publish(TOPIC_COOP, json);
-        LogService.info("register envoye (id=" + idEnvoye(json) + ")");
+        envoyerAvecRetry(TOPIC_COOP, json, "register");
     }
 
     /** Envoie la commande setStatus. */
@@ -112,8 +148,26 @@ public class CoopService {
         JsonObject args = new JsonObject();
         args.addProperty("status", status);
         String json = construireCommande("setStatus", args);
-        MqttService.publish(TOPIC_COOP, json);
-        LogService.info("setStatus envoye (status=" + status + ", id=" + idEnvoye(json) + ")");
+        envoyerAvecRetry(TOPIC_COOP, json, "setStatus");
+    }
+
+    /**
+     * Fabrique des specialites et envoie la commande delivery a la
+     * cooperative (quantite > 0 de la specialite de la bp).
+     */
+    public static void envoyerDelivery(int quantite) {
+        String json = construireDelivery(quantite);
+        Thread t = new Thread(() -> envoyerAvecRetry(TOPIC_COOP, json, "delivery"));
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** Construit l'enveloppe delivery signee (args specialty/quantity). */
+    public static String construireDelivery(int quantite) {
+        JsonObject args = new JsonObject();
+        args.addProperty("specialty", specialId);
+        args.addProperty("quantity", quantite);
+        return construireCommande("delivery", args);
     }
 
     /** Construit la fiche bp (champs metier en PascalCase, prix en centimes). */
@@ -139,6 +193,11 @@ public class CoopService {
      * et memorise l'id de la requete pour filtrer les reponses.
      */
     public static String construireCommande(String commande, JsonObject args) {
+        return construireCommande(commande, args, TO_SERVEUR);
+    }
+
+    /** Variante pour un autre destinataire (ex. SERV-bank). */
+    public static String construireCommande(String commande, JsonObject args, String destinataire) {
         JsonObject payload = new JsonObject();
         payload.addProperty("command", commande);
         payload.addProperty("status", "pending");
@@ -148,7 +207,7 @@ public class CoopService {
         env.addProperty("v", 2);
         env.addProperty("id", UUID.randomUUID().toString());
         env.addProperty("from", BP_ID);
-        env.addProperty("to", TO_SERVEUR);
+        env.addProperty("to", destinataire);
         env.addProperty("ts", Instant.now().toString());
         env.addProperty("type", "command");
         env.add("payload", payload);
@@ -158,6 +217,16 @@ public class CoopService {
         String json = env.toString();
         refsEnAttente.add(env.get("id").getAsString());
         return json;
+    }
+
+    /** @return true si une reponse portant ce ref est attendue. */
+    public static boolean estRefEnAttente(String ref) {
+        return ref != null && refsEnAttente.contains(ref);
+    }
+
+    /** Retire un ref de la liste des requetes en attente (reponse recue). */
+    public static void retirerRef(String ref) {
+        refsEnAttente.remove(ref);
     }
 
     /** Si la chaine n'est pas deja une data URI, l'enrobe en PNG base64. */
@@ -189,14 +258,24 @@ public class CoopService {
                     || !refsEnAttente.contains(payload.get("ref").getAsString())) {
                 return;
             }
+            String commande = payload.has("command") && payload.get("command").isJsonPrimitive()
+                    ? payload.get("command").getAsString() : "?";
             String status = payload.has("status") && payload.get("status").isJsonPrimitive()
                     ? payload.get("status").getAsString() : "?";
             String message = payload.has("message") && payload.get("message").isJsonPrimitive()
                     ? payload.get("message").getAsString() : "";
-            System.out.println("[coop] status=" + status
+            System.out.println("[coop] " + commande + " status=" + status
                     + (message.isEmpty() ? "" : " message=" + message));
-            LogService.info("reponse coop recue : status=" + status
+            LogService.info("reponse coop recue : " + commande + ", status=" + status
                     + (message.isEmpty() ? "" : ", message=" + message));
+            // le ref est consomme : une reponse rejouee ne sera plus traitee
+            refsEnAttente.remove(payload.get("ref").getAsString());
+            if ("deliveryReply".equals(commande) && "ok".equals(status)) {
+                // livraison confirmee : verification du paiement aupres de la banque
+                Thread t = new Thread(BankService::envoyerGetBalance);
+                t.setDaemon(true);
+                t.start();
+            }
         } else if (TOPIC_TIME.equals(topic)) {
             JsonObject payload = env.getAsJsonObject("payload");
             if (payload.has("timestamp") && payload.get("timestamp").isJsonPrimitive()

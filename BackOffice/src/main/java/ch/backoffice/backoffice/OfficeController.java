@@ -1,6 +1,7 @@
 package ch.backoffice.backoffice;
 
 import ch.backoffice.backoffice.config.Horaires;
+import ch.backoffice.backoffice.coop.CoopService;
 import ch.backoffice.backoffice.models.bpModel;
 import ch.backoffice.backoffice.mqtt.MqttService;
 import ch.backoffice.backoffice.serialisation.LogJsonSerializer;
@@ -28,6 +29,7 @@ public class OfficeController {
     public ImageView  ProductImage;
     public Label Time;
     public Label Status;
+    public Label Solde;
 
     private Horaires horaires;
 
@@ -55,9 +57,18 @@ public class OfficeController {
         ProductImage.setImage(bp.Special.Picture);
     }
 
-    public void onTestButtonClick(ActionEvent event) throws IOException {
-
+    public void onDeliveryButtonClick(ActionEvent event) throws IOException {
+        CoopService.envoyerDelivery(QUANTITE_LIVRAISON);
     }
+
+    /** Quantite de specialites fabriquees et livrees par clic. */
+    private static final int QUANTITE_LIVRAISON = 5;
+
+    /** Affiche le solde recupere via getBalance (centimes -> CHF). */
+    public void setSolde(int centimes) {
+        Solde.setText(String.format("Solde : %.2f CHF", centimes / 100.0));
+    }
+
     public void setTime(Integer ts) {
         ZonedDateTime maintenant = Instant.ofEpochSecond(ts)
                 .atZone(ZoneId.of("Europe/Zurich"));

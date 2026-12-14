@@ -4,6 +4,7 @@ import ch.backoffice.backoffice.config.Horaires;
 import ch.backoffice.backoffice.models.bpModel;
 import ch.backoffice.backoffice.mqtt.MqttService;
 
+import ch.backoffice.backoffice.coop.BankService;
 import ch.backoffice.backoffice.coop.CoopService;
 import ch.backoffice.backoffice.serialisation.BpJsonDeserializer;
 import javafx.application.Application;
@@ -47,6 +48,9 @@ public class OfficeApplication extends Application {
                 Platform.runLater(() -> controller.setTime(ts)));
 
         CoopService.initialiser(jsonBrut);
+        BankService.setBalanceListener(centimes ->
+                Platform.runLater(() -> controller.setSolde(centimes)));
+        BankService.demarrer();
         CoopService.demarrer();
 
 
